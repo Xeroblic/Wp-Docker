@@ -100,6 +100,11 @@ services:
         /* Disable WP Cron (handled by wp-cron service) */
         define('DISABLE_WP_CRON', true);
 
+        /* Errores al log, nunca en pantalla: rompen las respuestas AJAX del checkout */
+        define('WP_DEBUG_LOG', true);
+        define('WP_DEBUG_DISPLAY', false);
+        @ini_set('display_errors', '0');
+
         /* Nginx Helper - Cache purge path */
         define('RT_WP_NGINX_HELPER_CACHE_PATH', '/var/cache/nginx/fastcgi');
 
@@ -219,6 +224,11 @@ services:
 
         /* Disable WP Cron (handled by wp-cron service) */
         define('DISABLE_WP_CRON', true);
+
+        /* Errores al log, nunca en pantalla: rompen las respuestas AJAX del checkout */
+        define('WP_DEBUG_LOG', true);
+        define('WP_DEBUG_DISPLAY', false);
+        @ini_set('display_errors', '0');
 
         /* Parche para proxy Easypanel (SSL termination) */
         if (isset($$_SERVER['HTTP_X_FORWARDED_PROTO']) && $$_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https') {
