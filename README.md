@@ -47,7 +47,7 @@ Se habilita el compilador Just-In-Time (JIT) en OPcache para acelerar la ejecuci
 ### 4. Ejecución Estática de PHP-FPM en Producción
 En lugar de utilizar un gestor de procesos dinámico que crea e inicializa hilos bajo demanda, en producción PHP-FPM se configura de forma estática (`pm = static` con `pm.max_children = 24`). Esto garantiza que los recursos estén preasignados y listos para responder inmediatamente sin retrasos por inicialización de procesos.
 
-### 5. Seguridad Hardened
+### 5. Seguridad Endurecida
 *   Se deshabilita la firma de versión de Nginx y de PHP (`expose_php = Off`, `server_tokens off`).
 *   Se prohíbe la ejecución de scripts PHP dentro del directorio `/wp-content/uploads/` y `/wp-content/plugins/` o `themes/` para mitigar exploits comunes de subida de archivos.
 *   Se bloquea el acceso directo a archivos sensibles como `.env`, `.git` y `wp-config.php`.
