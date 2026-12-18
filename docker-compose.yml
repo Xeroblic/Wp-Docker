@@ -1,7 +1,80 @@
+# =============================================================================
+#  SANDBOX LOCAL: este archivo es SOLO para desarrollo local.
+#  (test y prod usan docker-compose.test.yml / docker-compose.prod.yml)
+#
+#  Pensado para que un dump EXACTO de producción no pueda hacer daño:
+#  por defecto WordPress no tiene salida a internet, no manda correos, no corre
+#  tareas programadas, no se publica por túnel y no se indexa.
+#
+#  Flags (en la línea de comando o en .env; luego `docker compose up -d`):
+#    LOCAL_INTERNET_ENABLED=true   WordPress/wp-cli con salida a internet
+#                                  (instalar o actualizar plugins). Solo true/false.
+#    LOCAL_MAIL_ENABLED=true       wp_mail() envía de verdad.
+#    LOCAL_CRON_ENABLED=true       corre wp-cron y Action Scheduler.
+#    --profile tunnel              publica el sitio con Cloudflare Tunnel.
+#
+#  Ej.: LOCAL_INTERNET_ENABLED=true docker compose up -d
+#       docker compose --profile tunnel up -d
+#  Lo bloqueado queda en `docker compose logs wordpress` con el prefijo [SANDBOX].
+# =============================================================================
+
+x-local-sandbox: &local-sandbox
+  LOCAL_INTERNET_ENABLED: ${LOCAL_INTERNET_ENABLED:-false}
+  LOCAL_MAIL_ENABLED: ${LOCAL_MAIL_ENABLED:-false}
+  LOCAL_CRON_ENABLED: ${LOCAL_CRON_ENABLED:-false}
+  # PHP que se ejecuta desde wp-config.php (vía WORDPRESS_CONFIG_EXTRA), antes
+  # de cargar plugins. Como aún no existe add_filter(), los hooks se
+  # pre-registran en $$wp_filter y WordPress los adopta al cargar plugin.php.
+  LOCAL_SANDBOX_PHP: |
+    $$sandbox_flag = function ($$name) { return filter_var(getenv($$name), FILTER_VALIDATE_BOOLEAN); };
+
+    # Entorno local: plugins que lo respetan desactivan cobros, sincronizaciones, etc.
+    define('WP_ENVIRONMENT_TYPE', 'local');
+
+    # No indexar nunca (meta robots noindex, nofollow en todas las páginas).
+    $$GLOBALS['wp_filter']['pre_option_blog_public'][PHP_INT_MAX][] = [
+        'accepted_args' => 1,
+        'function' => function () { return '0'; },
+    ];
+
+    # Internet: el corte real es de red (ver `networks`). Esto solo hace que la
+    # API HTTP de WordPress falle al instante en vez de esperar timeouts.
+    if (!$$sandbox_flag('LOCAL_INTERNET_ENABLED')) {
+        define('WP_HTTP_BLOCK_EXTERNAL', true);
+    }
+
+    # Correo: wp_mail() responde "enviado" pero no sale nada.
+    if (!$$sandbox_flag('LOCAL_MAIL_ENABLED')) {
+        $$GLOBALS['wp_filter']['pre_wp_mail'][PHP_INT_MAX][] = [
+            'accepted_args' => 2,
+            'function' => function ($$return, $$atts) {
+                $$to = is_array($$atts['to'] ?? null) ? implode(', ', $$atts['to']) : ($$atts['to'] ?? '');
+                error_log('[SANDBOX] Correo bloqueado -> ' . $$to . ' | ' . ($$atts['subject'] ?? ''));
+                return true;
+            },
+        ];
+        # Respaldo: si algo llega igual a PHPMailer, se queda sin destinatarios.
+        $$GLOBALS['wp_filter']['phpmailer_init'][PHP_INT_MAX][] = [
+            'accepted_args' => 1,
+            'function' => function ($$phpmailer) { $$phpmailer->clearAllRecipients(); },
+        ];
+    }
+
+    # Tareas programadas: además de apagar el contenedor wp-cron, se corta el
+    # runner asíncrono de Action Scheduler (WooCommerce) que se dispara al
+    # navegar el admin.
+    if (!$$sandbox_flag('LOCAL_CRON_ENABLED')) {
+        $$GLOBALS['wp_filter']['action_scheduler_allow_async_request_runner'][PHP_INT_MAX][] = [
+            'accepted_args' => 1,
+            'function' => function () { return false; },
+        ];
+    }
+
 services:
   db:
     image: mariadb:10.6
     restart: unless-stopped
+    networks: [sandbox]
     volumes:
       - db_data:/var/lib/mysql
     environment:
@@ -24,17 +97,35 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    networks: [sandbox]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 15s
       timeout: 5s
       retries: 5
     stop_grace_period: 30s
-    
+
+  # Puerta de entrada a http://localhost:8081. Docker no publica puertos de un
+  # contenedor que solo está en una red interna, así que este proxy TCP (que sí
+  # está en una red con salida) reenvía el tráfico a WordPress tal cual.
+  web:
+    image: alpine/socat:latest
+    restart: unless-stopped
+    command: tcp-listen:80,fork,reuseaddr tcp-connect:wordpress:80
+    networks: [sandbox, internet-true]
+    ports:
+      - "8081:80"
+    depends_on:
+      - wordpress
+
+  # Opt-in: docker compose --profile tunnel up -d
+  # Publica la copia local en una URL pública de trycloudflare.com.
   tunnel:
     image: cloudflare/cloudflared:latest
+    profiles: [tunnel]
     restart: unless-stopped
     command: tunnel --no-autoupdate --url http://wordpress:80
+    networks: [sandbox, internet-true]
     depends_on:
       wordpress:
         condition: service_healthy
@@ -47,14 +138,18 @@ services:
       redis:
         condition: service_healthy
     image: wordpress:latest
-    ports:
-      - "8081:80"
+    # Sin salida a internet salvo LOCAL_INTERNET_ENABLED=true (ver `networks`).
+    networks:
+      - sandbox
+      - internet-${LOCAL_INTERNET_ENABLED:-false}
     environment:
       WORDPRESS_DB_HOST: db
       WORDPRESS_DB_USER: admin
       WORDPRESS_DB_PASSWORD: admin
       WORDPRESS_DB_NAME: root
+      <<: *local-sandbox
       WORDPRESS_CONFIG_EXTRA: |
+        eval(getenv('LOCAL_SANDBOX_PHP'));
         define('WP_REDIS_HOST', 'redis');
         define('WP_REDIS_PORT', 6379);
         define('DISABLE_WP_CRON', true);
@@ -70,7 +165,7 @@ services:
             define('WP_SITEURL', 'https://' . $$proxy_host);
             $$_SERVER['HTTPS'] = 'on';
             $$_SERVER['SERVER_PORT'] = 443;
-            
+
             # EL TRUCO: Interceptar el HTML de salida y reemplazar localhost por el túnel dinámico
             ob_start(function($$buffer) use ($$proxy_host) {
                 return str_replace('http://localhost:8081', 'https://' . $$proxy_host, $$buffer);
@@ -97,11 +192,18 @@ services:
     depends_on:
       - db
     entrypoint: ["php", "-d", "memory_limit=512M", "/usr/local/bin/wp"]
+    # Comparte wp-config.php con wordpress: necesita el mismo sandbox.
+    networks:
+      - sandbox
+      - internet-${LOCAL_INTERNET_ENABLED:-false}
     environment:
       WORDPRESS_DB_HOST: db
       WORDPRESS_DB_USER: admin
       WORDPRESS_DB_PASSWORD: admin
       WORDPRESS_DB_NAME: root
+      <<: *local-sandbox
+      WORDPRESS_CONFIG_EXTRA: |
+        eval(getenv('LOCAL_SANDBOX_PHP'));
     volumes:
       - wp_html:/var/www/html
       - wp_data:/var/www/html/wp-content
@@ -109,14 +211,36 @@ services:
       - ./wp-content/mu-plugins:/var/www/html/wp-content/mu-plugins
       - .:/repo
 
+  # Apagado salvo LOCAL_CRON_ENABLED=true: al restaurar un dump de producción
+  # se ejecutaría todo lo pendiente (renovaciones que cobran, sincronizaciones,
+  # newsletters, webhooks...).
   wp-cron:
     image: curlimages/curl:latest
     restart: unless-stopped
+    networks: [sandbox]
     depends_on:
       wordpress:
         condition: service_healthy
+    environment:
+      LOCAL_CRON_ENABLED: ${LOCAL_CRON_ENABLED:-false}
     entrypoint: ["/bin/sh", "-c"]
-    command: ["while true; do curl -s http://wordpress/wp-cron.php > /dev/null 2>&1; sleep 60; done"]
+    command:
+      - |
+        case "$$LOCAL_CRON_ENABLED" in
+          true|1|yes|on) ;;
+          *) echo "[SANDBOX] wp-cron apagado (LOCAL_CRON_ENABLED=true para activarlo)"; exec sleep infinity ;;
+        esac
+        while true; do curl -s http://wordpress/wp-cron.php > /dev/null 2>&1; sleep 60; done
+
+networks:
+  # Red interna: los servicios se ven entre sí pero no hay ruta a internet.
+  sandbox:
+    internal: true
+  # WordPress y wp-cli se conectan a "internet-<LOCAL_INTERNET_ENABLED>":
+  # internet-false no tiene salida, internet-true sí.
+  internet-false:
+    internal: true
+  internet-true: {}
 
 volumes:
   db_data:
