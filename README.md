@@ -85,7 +85,24 @@ Para levantar el entorno local:
 docker compose up -d
 ```
 
-Este comando levantará los servicios locales y expondrá WordPress en el puerto `8081` de su máquina local (`http://localhost:8081`). También iniciará una instancia de Cloudflare Tunnel (`cloudflared`) orientada al contenedor de WordPress.
+Este comando levantará los servicios locales y expondrá WordPress en el puerto `8081` de su máquina local (`http://localhost:8081`).
+
+#### Sandbox local (por si se restaura un dump de producción)
+El entorno local está aislado por defecto para que una copia exacta de producción no pueda cobrar, avisar a clientes ni tocar servicios reales:
+
+| Qué | Por defecto | Para activarlo |
+|---|---|---|
+| Salida a internet desde WordPress y wp-cli (red Docker interna: bloquea HTTP, SDKs de pago, SMTP directo, webhooks) | Bloqueada | `LOCAL_INTERNET_ENABLED=true` (solo `true`/`false`) |
+| Correos (`wp_mail()` responde "enviado" pero no sale nada) | Bloqueados | `LOCAL_MAIL_ENABLED=true` |
+| Tareas programadas (contenedor `wp-cron` y runner asíncrono de Action Scheduler) | Apagadas | `LOCAL_CRON_ENABLED=true` |
+| Cloudflare Tunnel (URL pública `trycloudflare.com`) | Apagado | `docker compose --profile tunnel up -d` |
+| Indexación (`noindex, nofollow`) y `WP_ENVIRONMENT_TYPE=local` | Siempre | — |
+
+Los flags van en la línea de comando o en `.env`, y se aplican con `docker compose up -d`. Ejemplo para instalar plugins: `LOCAL_INTERNET_ENABLED=true docker compose up -d`. Lo bloqueado queda en `docker compose logs wordpress` con el prefijo `[SANDBOX]`.
+
+> Si ya tenías el entorno local levantado con la versión anterior, ejecuta una vez `docker compose down && docker compose up -d` (los volúmenes y datos se conservan). Si no, el contenedor del túnel antiguo queda corriendo.
+
+**Nota:** el sandbox depende del `wp-config.php` que genera la imagen. Si se reemplaza por el `wp-config.php` del sitio original, deja de aplicarse.
 
 ### 3. Ejecutar en Entorno de Producción
 Para desplegar la infraestructura optimizada de producción:
